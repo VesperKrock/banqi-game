@@ -1,5 +1,7 @@
 # R5-02B — Online client gameplay preview
 
+> Quiet Sync replaces the polling behavior below; see [the current report](R5-02B-QUIET-SYNC.md).
+
 Nghiệm thu 2026-11-26, baseline `6d43efa`: **PASS targeted + live hai client**.
 Gameplay chỉ được tải từ `?onlinePreview=1`. URL thường giữ Offline/Solo;
 không tải Online module/CSS/SDK/Auth/Edge. Không làm R5-03.

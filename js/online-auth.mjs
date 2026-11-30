@@ -78,7 +78,28 @@ export function createOnlineAuth({ loadSdk = () => import(SUPABASE_SDK_URL), sto
 
   const roomAction = (body, options) => invokeAction('banqi-rooms', body, options);
   const matchAction = (body, options) => invokeAction('banqi-match', body, options);
-  return Object.freeze({ ensureIdentity, preflight, roomAction, matchAction });
+  async function watchRoom(roomId, { signal, onSignal, onStatus }) {
+    const user = await ensureIdentity(), supabase = await client();
+    const bytes = new TextEncoder().encode(roomId.toLowerCase() + ':' + user.id.toLowerCase());
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const topic = 'banqi:' + [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2,'0')).join('');
+    const session = await supabase.auth.getSession();
+    if (!session.data.session || session.error) throw Error('AUTH_REQUIRED');
+    if (signal.aborted) return async () => {};
+    await supabase.realtime.setAuth(session.data.session.access_token);
+    if (signal.aborted) return async () => {};
+    const channel = supabase.channel(topic, { config: { private: true, broadcast: { ack: true } } });
+    channel.on('broadcast', { event: 'changed' }, ({ payload }) => {
+      // realtime.send adds a random message UUID; discard transport metadata.
+      if (!signal.aborted && payload && Object.keys(payload).every(k => ['kind','version','id'].includes(k)) &&
+        (payload.id === undefined || /^[0-9a-f-]{36}$/i.test(payload.id)) &&
+        ['room_changed','match_changed'].includes(payload.kind) && Number.isSafeInteger(payload.version) && payload.version >= 0)
+        onSignal({kind:payload.kind,version:payload.version});
+    });
+    channel.subscribe(status => { if (!signal.aborted) onStatus(status); });
+    return () => supabase.removeChannel(channel);
+  }
+  return Object.freeze({ ensureIdentity, preflight, roomAction, matchAction, watchRoom });
 }
 
 export const onlineAuth = createOnlineAuth();

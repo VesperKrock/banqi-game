@@ -21,6 +21,7 @@ test('Online board lease: real DOM/input, committed effects, restore and viewpor
   await b.send('Page.navigate',{url:base+'?onlinePreview=1'});await loaded;const interception=await paused;
   const mock=`window.qaMatch=null;window.qaCalls=[];window.qaRole='host';window.qaNext=${JSON.stringify(m(initial))};
     export const onlineAuth={ensureIdentity:async()=>({id:'11111111-1111-4111-8111-111111111111'}),
+    watchRoom:async(id,callbacks)=>{queueMicrotask(()=>callbacks.onStatus('SUBSCRIBED'));return async()=>{};},
     roomAction:async()=>({ok:true,room:{roomId:'${ROOM}',code:'004215',role:qaRole,seats:[true,true],lobbyStatus:'full',revision:1,expiresAt:new Date(Date.now()+1200000).toISOString()}}),
     matchAction:async body=>{qaCalls.push(structuredClone(body));if(body.op==='start')qaMatch=structuredClone(qaNext);
       if(body.op==='act')return new Promise(resolve=>{window.qaAccept=()=>{qaMatch=structuredClone(qaNext);resolve({ok:true,match:structuredClone(qaMatch)});};});

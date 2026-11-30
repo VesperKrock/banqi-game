@@ -47,6 +47,14 @@ test('Online client projection, ownership and exact retries',async t=>{
     assert.equal(c.snapshot().match.version,0);resolve();await tick();assert.equal(c.snapshot().match.version,1);
     assert.equal(c.act({type:'flip',at:'b1'}),false);assert.equal(calls.filter(b=>b.op==='act').length,1);
   });
+  await t.test('Quiet reconnect retries interrupted mutation unchanged, then reads fresh state',async()=>{
+    let resolve,attempt=0;const m2=match(E.applyAction(flipped.state,1,{type:'flip',at:'b1'}).state,2);
+    const {c,calls}=harness(async b=>b.op==='act'?(++attempt===1?new Promise(r=>{resolve=r;}):{ok:true,match:m1}):{ok:true,match:attempt?m2:m0});
+    await c.start();c.act({type:'flip',at:'a1'});await tick();const command=structuredClone(calls.at(-1));
+    c.setOnline(false,false);c.setOnline(true,false);c.invalidate();await tick();
+    assert.deepEqual(calls.filter(b=>b.op==='act'),[command,command]);assert.equal(c.snapshot().match.version,2);assert.equal(c.snapshot().ready,true);
+    resolve({ok:true,match:m1});await tick();assert.equal(c.snapshot().match.version,2);
+  });
   await t.test('Unknown outcome persists exact command across reload, no JWT; late old response ignored',async()=>{
     const disk=storage();let resolve,server=m0;
     const first=harness(async b=>b.op==='act'?new Promise(r=>{resolve=r;}):({ok:true,match:server}),{storage:disk});
@@ -67,7 +75,7 @@ test('Online client projection, ownership and exact retries',async t=>{
     for(const bad of [{...m1,roomId:randomUUID()},{...m1,player:1},{...m0,version:1}]){server=bad;await c.retry();assert.equal(c.snapshot().ready,false);assert.equal(c.snapshot().match.version,1);}
   });
   await t.test('Pause/offline/stop clear timers and lock inputs; foreground fetches before input',async()=>{
-    const {c,calls,timers}=harness(async()=>({ok:true,match:m0}));await c.start();assert.equal([...timers.values()].filter(x=>x.ms===3000).length,1);
+    const {c,calls,timers}=harness(async()=>({ok:true,match:m0}));await c.start();assert.equal(timers.size,0);
     c.setVisible(false);assert.equal(timers.size,0);assert.equal(c.act({type:'flip',at:'a1'}),false);const n=calls.length;
     await c.setVisible(true);assert.equal(calls.length,n+1);c.setOnline(false);assert.equal(c.snapshot().ready,false);assert.equal(timers.size,0);
     await c.setOnline(true);c.stop();assert.equal(timers.size,0);assert.equal(c.snapshot().phase,'closed');

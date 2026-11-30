@@ -71,12 +71,16 @@ function pendingOK(b) {
 export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},schedule=setTimeout,cancel=clearTimeout,now=Date.now,timeoutMs=8000}={}) {
   let active=false,visible=true,online=true,generation=0,timer,aborter,identity,pending=null,failures=0,cooldown=0;
   let state={match:null,phase:'closed',ready:false,busy:false,pending:false,error:null,retryAfter:0};
+  let requested=-1, forceRefresh=false, recovering=false;
   const emit=patch=>{state={...state,...patch,pending:!!pending};onChange(structuredClone(state));};
   const clear=()=>{cancel(timer);timer=undefined;};
   const halt=()=>{clear();generation++;aborter?.abort();aborter=null;};
   const save=()=>{try{if(pending)storage?.setItem(KEY,JSON.stringify({uid:identity.id,body:pending}));else storage?.removeItem(KEY);}catch{/* In-memory retry is still exact. */}};
-  function restore(){try{const value=JSON.parse(storage?.getItem(KEY)??'null');pending=value?.uid===identity.id&&pendingOK(value.body)?value.body:null;}catch{pending=null;}save();}
-  function next(){clear();if(active&&visible&&online)timer=schedule(run,Math.max(cooldown-now(),failures?Math.min(30000,3000*2**Math.min(failures,4)):3000));}
+  function restore(){try{const value=JSON.parse(storage?.getItem(KEY)??'null');pending=value?.uid===identity.id&&pendingOK(value.body)?value.body:null;}catch{pending=null;}recovering=!!pending;save();}
+  function next(){clear();if(!active||!visible||!online)return;
+    if(forceRefresh||requested>(state.match?.version??-1))timer=schedule(run,Math.max(0,cooldown-now()));
+    else if(pending&&failures>0&&failures<3)timer=schedule(run,Math.max(cooldown-now(),3000*2**failures));
+  }
   function accept(match){
     if(!match){if(state.match)throw Error('INVALID_RESPONSE');return;}
     if(state.match && (match.roomId!==state.match.roomId||match.player!==state.match.player))throw Error('INVALID_RESPONSE');
@@ -88,6 +92,7 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
     clear();if(!active||!visible||!online||state.busy)return;
     if(now()<cooldown){next();return;}
     const gen=++generation;aborter=new AbortController();const requestAbort=aborter,signal=requestAbort.signal;
+    forceRefresh=false;requested=-1;
     emit({busy:true,phase:state.ready?'ready':'syncing',error:null,retryAfter:0});
     let timeout;
     const current=()=>{if(gen!==generation||signal.aborted)throw Object.assign(Error('CANCELLED'),{code:'CANCELLED'});};
@@ -99,6 +104,8 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
           if(reply?.ok!==true)throw Error('INVALID_RESPONSE');const match=readMatch(reply.match);
           if(!match||match.roomId!==command.roomId||command.op==='act'&&match.version!==command.baseVersion+1)throw Error('INVALID_RESPONSE');
           accept(match);pending=null;save();
+          if(!recovering)return;
+          recovering=false;
         }
         const reply=await auth.matchAction(state.match?{op:'snapshot',roomId:state.match.roomId}:{op:'getMine'},{signal});current();
         if(reply?.ok!==true)throw Error('INVALID_RESPONSE');accept(readMatch(reply.match));
@@ -107,7 +114,9 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
     }catch(error){
       if(gen!==generation)return;
       const code=error.code??'INVALID_RESPONSE';
+      recovering=!!pending;
       if(definitive.has(code)){pending=null;save();}
+      if(code==='STALE_VERSION')forceRefresh=true;
       if(code==='AUTH_REQUIRED')identity=null;
       failures++;if(code==='RATE_LIMIT')cooldown=now()+Math.max(1,error.retryAfter||60)*1000;
       emit({phase:'error',ready:false,busy:false,error:code,retryAfter:Math.max(0,Math.ceil((cooldown-now())/1000))});
@@ -115,13 +124,15 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
   }
   function begin(command){
     if(!active||!online||!visible||!state.ready||pending||now()<cooldown)return false;
-    halt();pending={...command,requestId:crypto.randomUUID()};save();emit({ready:false,busy:false});run();return true;
+    halt();recovering=false;pending={...command,requestId:crypto.randomUUID()};save();emit({ready:false,busy:false});run();return true;
   }
   return {
     start(){if(active)return;active=true;identity=null;emit({ready:false,busy:false});return run();},
-    stop(){active=false;halt();emit({phase:'closed',ready:false,busy:false});},
-    setVisible(value){visible=value;halt();emit({phase:'paused',ready:false,busy:false});if(value)return run();},
-    setOnline(value){online=value;halt();emit({phase:value?'syncing':'offline',ready:false,busy:false,error:value?null:'OFFLINE'});if(value)return run();},
+    stop(){active=false;halt();forceRefresh=false;requested=-1;emit({phase:'closed',ready:false,busy:false});},
+    setVisible(value,refresh=true){visible=value;recovering=!!pending;halt();emit({phase:'paused',ready:false,busy:false});if(value&&refresh)return run();},
+    setOnline(value,refresh=true){online=value;recovering=!!pending;halt();emit({phase:value?'syncing':'offline',ready:false,busy:false,error:value?null:'OFFLINE'});if(value&&refresh)return run();},
+    connectionLost(){emit({ready:false,error:'SYNC_RECONNECT'});},
+    invalidate(version){if(version===undefined)forceRefresh=true;else requested=Math.max(requested,version);emit({ready:false});if(!state.busy)return run();},
     startGame(room){return room?.role==='host'&&room.lobbyStatus==='full'&&room.seats?.every(Boolean)&&uuid(room.roomId)&&!state.match ? begin({op:'start',roomId:room.roomId}) : false;},
     act(input){const m=state.match,a=readAction(input);if(!m||!a||m.snapshot.status!=='playing'||m.snapshot.turn!==m.player||!getLegalActions(m.snapshot,m.player).some(x=>JSON.stringify(x)===JSON.stringify(a)))return false;
       return begin({op:'act',roomId:m.roomId,baseVersion:m.version,action:a});},

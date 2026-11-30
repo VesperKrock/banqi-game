@@ -1,8 +1,10 @@
 import { createLobbyController } from './online-rooms.mjs';
 import { createMatchController, follows } from './online-match.mjs';
 import { boardReady } from './offline.mjs';
+import { createQuietSync } from './online-sync.mjs';
 
 const messages = {
+  SYNC_RECONNECT: 'Đang kết nối lại. Bàn tạm khóa; có thể thử Làm mới trong Cài đặt.',
   ROOM_FULL: 'Phòng đã đủ người.', ROOM_UNAVAILABLE: 'Mã không hợp lệ hoặc phòng đã đóng / hết hạn.',
   ALREADY_IN_ROOM: 'Bạn đang ở một phòng khác. Hãy rời phòng đó trước.', FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này.',
   STALE_ROOM: 'Phòng vừa thay đổi. Đang cập nhật; hãy kiểm tra rồi thử lại.', INVALID_INPUT: 'Thông tin chưa hợp lệ.',
@@ -41,19 +43,26 @@ export function mountOnlineLobby() {
   let lease, previousMatch, matchState, boardView, entering = false;
   const backButtons = [];
   const matchController = createMatchController({ storage, onChange: renderMatch });
-  const controller = createLobbyController({ storage, onChange: render });
+  const controller = createLobbyController({ storage, onChange: render, quiet: true });
+  const sync = createQuietSync({
+    onSignal: hint => hint.kind === 'match_changed' ? matchController.invalidate(hint.version) : controller.invalidate(),
+    onReconcile: () => lease ? matchController.invalidate() : controller.invalidate(),
+    onConnection: connected => { if (!connected) { if (lease) matchController.connectionLost(); else controller.connectionLost(); } startButton(); },
+  });
   const matchMessage = state => state.error === 'RATE_LIMIT' ? `Thao tác nhanh. Chờ ${state.retryAfter} giây.` : state.error ? (messages[state.error] ?? messages.UNAVAILABLE) :
     state.pending ? 'Đang xác nhận nước…' : !state.ready ? 'Đang đồng bộ…' : 'Online preview · Trở về Offline trong Cài đặt.';
   function startButton() {
     const state = controller.snapshot(), room = state.room;
     el('start').hidden = room?.role !== 'host' || room?.lobbyStatus !== 'full';
-    el('start').disabled = state.phase !== 'ready' || state.busy || state.pending || !matchState?.ready || matchState.pending || !!matchState.match;
+    el('start').disabled = !sync.connected || state.phase !== 'ready' || state.busy || state.pending || !matchState?.ready || matchState.pending || !!matchState.match;
   }
   function renderMatch(state) {
     matchState = state;
     el('match-status').textContent = state.error || state.pending ? matchMessage(state) : '';
     startButton();
     if (!state.match || state.phase === 'closed') return;
+    if (state.match.snapshot.status === 'finished') sync.update(null);
+    else sync.update(state.match.roomId, { match_changed: state.match.version });
     if (!lease) {
       if (!boardView || state.phase === 'paused') return;
       lease = boardView.take({ player: state.match.player, submit: action => matchController.act(action) });
@@ -63,12 +72,14 @@ export function mountOnlineLobby() {
       document.querySelector('#cell-0').focus({ preventScroll: true });
     }
     const event = follows(previousMatch,state.match) ? state.match.event : null;
-    lease.show(state.match, { interactive: state.ready && !state.pending, message: matchMessage(state),
+    lease.show(state.match, { interactive: state.ready && !state.pending && (sync.connected || state.match.snapshot.status === 'finished'), message: matchMessage(state),
       shortStatus: state.error === 'OFFLINE' ? 'Mất mạng · Bàn tạm khóa' : state.pending ? 'Đang xác nhận…' : 'Đang đồng bộ…', event });
     previousMatch = state.match;
   }
   function render(state) {
     const ready = state.phase === 'ready', room = state.room;
+    if (!lease && room) sync.update(room.roomId, { room_changed: room.revision });
+    else if (!lease && ready && !room) sync.update(null);
     el('status').textContent = state.phase === 'connecting' ? 'Đang kết nối phòng chờ…' :
       state.error === 'RATE_LIMIT' ? `Thao tác quá nhanh. Thử lại sau khoảng ${state.retryAfter} giây.` :
       state.error ? (messages[state.error] ?? messages.UNAVAILABLE) :
@@ -90,11 +101,12 @@ export function mountOnlineLobby() {
   const resize = () => dialog.style.setProperty('--lobby-height', `${window.visualViewport?.height ?? innerHeight}px`);
   let returnFocus;
   function open(button) {
-    if (lease) { matchController.retry(); return; }
+    if (lease) { if (sync.connected || matchState?.match?.snapshot.status === 'finished') matchController.retry(); else sync.retry(); return; }
     if (dialog.open) return;
     returnFocus = button;
     for (const popover of document.querySelectorAll(':popover-open')) popover.hidePopover();
     resize(); dialog.showModal();
+    sync.start(); sync.setVisible(document.visibilityState === 'visible'); sync.setOnline(navigator.onLine);
     controller.setVisible(document.visibilityState === 'visible'); controller.setOnline(navigator.onLine); controller.start();
     matchController.setVisible(document.visibilityState === 'visible'); matchController.setOnline(navigator.onLine); matchController.start();
   }
@@ -105,16 +117,19 @@ export function mountOnlineLobby() {
     back.textContent = 'Trở về Offline'; if (id === 'settings-panel') back.id = 'online-return';
     back.addEventListener('click', () => {
       if (!lease || (matchState?.match?.snapshot.status === 'playing' && !confirm('Trở về ván Offline đang giữ? Ván Online vẫn còn trên server; đây không phải chịu thua.'))) return;
-      matchController.stop(); lease.release(); lease = null; previousMatch = null;
+      sync.stop(); matchController.stop(); lease.release(); lease = null; previousMatch = null;
       backButtons.forEach(b => { b.hidden = true; });
       for (const panel of document.querySelectorAll(':popover-open')) panel.hidePopover();
     });
     document.getElementById(id).append(back); backButtons.push(back);
+    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'online-refresh'; refresh.textContent = 'Làm mới Online';
+    refresh.addEventListener('click', () => { if (lease) { if (sync.connected || matchState?.match?.snapshot.status === 'finished') matchController.retry(); else sync.retry(); } else open(button); });
+    document.getElementById(id).append(refresh);
   }
   el('close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
     controller.stop();
-    if (!lease && !entering) matchController.stop();
+    if (!lease && !entering) { sync.stop(); matchController.stop(); }
     const fallback = document.querySelector('[popovertarget="help-panel"]');
     (returnFocus?.getClientRects().length ? returnFocus : fallback)?.focus();
   });
@@ -131,11 +146,11 @@ export function mountOnlineLobby() {
     catch { const range = document.createRange(); range.selectNodeContents(el('code')); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); el('status').textContent = 'Hãy sao chép mã đang được chọn.'; }
   });
   el('retry').addEventListener('click', () => { controller.retry(); matchController.retry(); });
-  document.addEventListener('visibilitychange', () => { controller.setVisible(document.visibilityState === 'visible'); matchController.setVisible(document.visibilityState === 'visible'); });
-  window.addEventListener('offline', () => { controller.setOnline(false); matchController.setOnline(false); });
-  window.addEventListener('online', () => { controller.setOnline(true); matchController.setOnline(true); });
-  window.addEventListener('pagehide', () => { controller.stop(); matchController.stop(); });
-  window.addEventListener('pageshow', () => { if (dialog.open) controller.start(); if (dialog.open || lease) matchController.start(); });
+  document.addEventListener('visibilitychange', () => { const visible = document.visibilityState === 'visible'; controller.setVisible(visible,false); matchController.setVisible(visible,false); sync.setVisible(visible); });
+  window.addEventListener('offline', () => { controller.setOnline(false,false); matchController.setOnline(false,false); sync.setOnline(false); });
+  window.addEventListener('online', () => { controller.setOnline(true,false); matchController.setOnline(true,false); sync.setOnline(true); });
+  window.addEventListener('pagehide', () => { sync.stop(); controller.stop(); matchController.stop(); });
+  window.addEventListener('pageshow', () => { if (dialog.open) controller.start(); if (dialog.open || lease) { matchController.start(); sync.start(); } });
   window.visualViewport?.addEventListener('resize', resize); window.addEventListener('resize', resize);
   boardReady.then(view => { boardView = view; open(); });
 }

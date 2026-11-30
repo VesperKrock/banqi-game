@@ -17,9 +17,10 @@ export function readRoom(value) {
 
 // One in-flight request; lifecycle generations reject late responses, including Auth.
 export function createLobbyController({ auth = onlineAuth, onChange = () => {}, storage,
-  schedule = setTimeout, cancel = clearTimeout, random = Math.random, now = Date.now, timeoutMs = 8000 } = {}) {
+  schedule = setTimeout, cancel = clearTimeout, random = Math.random, now = Date.now, timeoutMs = 8000, quiet = false } = {}) {
   let active = false, visible = true, online = true, generation = 0, timer, aborter;
   let identity, pending, failures = 0, cooldown = 0;
+  let invalidated = false;
   let state = { phase: 'closed', room: null, error: null, busy: false, pending: false, retryAfter: 0 };
   const emit = patch => { state = { ...state, ...patch, pending: !!pending }; onChange(structuredClone(state)); };
   const clearTimer = () => { if (timer !== undefined) cancel(timer); timer = undefined; };
@@ -34,6 +35,7 @@ export function createLobbyController({ auth = onlineAuth, onChange = () => {}, 
   function halt() { clearTimer(); generation++; aborter?.abort(); aborter = undefined; }
   function next() {
     clearTimer();
+    if (quiet && !invalidated && !(pending && failures > 0 && failures < 3)) return;
     if (active && visible && online) timer = schedule(run, Math.max(cooldown - now(),
       failures ? Math.min(30000, 3000 * 2 ** Math.min(failures, 4)) + random() * 400 : 2800 + random() * 400));
   }
@@ -42,6 +44,7 @@ export function createLobbyController({ auth = onlineAuth, onChange = () => {}, 
     if (!active || !visible || !online || state.busy) return;
     if (now() < cooldown) { next(); return; }
     const current = ++generation;
+    invalidated = false;
     aborter = new AbortController(); const requestAbort = aborter, signal = requestAbort.signal;
     emit({ phase: identity ? 'working' : 'connecting', busy: true, error: null, retryAfter: 0 });
     let timeout;
@@ -77,13 +80,13 @@ export function createLobbyController({ auth = onlineAuth, onChange = () => {}, 
   }
   function start() { if (active) return; active = true; identity = null; emit({ busy: false }); return run(); }
   function stop() { active = false; halt(); emit({ phase: 'closed', busy: false }); }
-  function setVisible(value) {
+  function setVisible(value, refresh = true) {
     visible = value; halt(); emit({ busy: false, phase: value ? state.phase : 'paused' });
-    if (visible) return run();
+    if (visible && refresh) return run();
   }
-  function setOnline(value) {
+  function setOnline(value, refresh = true) {
     online = value; halt(); emit({ busy: false, ...(value ? {} : { phase: 'offline', error: 'OFFLINE' }) });
-    if (online) return run();
+    if (online && refresh) return run();
   }
   function act(action, code) {
     if (!active || !visible || !online || state.busy || state.phase !== 'ready' || pending || now() < cooldown) return false;
@@ -95,5 +98,8 @@ export function createLobbyController({ auth = onlineAuth, onChange = () => {}, 
       ...(['leave', 'cancel'].includes(action) ? { roomId: room.roomId, revision: room.revision } : {}) };
     save(); run(); return true;
   }
-  return { start, stop, setVisible, setOnline, act, retry: run, snapshot: () => structuredClone(state) };
+  return { start, stop, setVisible, setOnline, act, retry: run,
+    invalidate(){invalidated=true;if(!state.busy)return run();},
+    connectionLost(){emit({phase:'error',error:'SYNC_RECONNECT'});},
+    snapshot: () => structuredClone(state) };
 }
