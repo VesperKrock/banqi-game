@@ -140,6 +140,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let selected = null;
   let hasPlayed = false;
   let external = null;
+  let onlineUI, onlineLoading, onlineSelected = false;
   let mode = "local", session = 0, position = 0, botSeed = 0;
   let publicHistory;
   const bot = createBotRunner();
@@ -183,7 +184,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelector(".board-toolbar").append(dragNotice);
   let drag = null, suppressPointerClick = false;
   const pointers = new Set();
-  const ownsTurn = () => external ? external.ready && publicState?.turn === external.player : !(mode === "solo" && publicState?.turn === 1);
+  const ownsTurn = () => external ? external.ready && publicState?.turn === external.player : !onlineSelected && !(mode === "solo" && publicState?.turn === 1);
   const canInteract = () => !motion.busy && publicState?.status === "playing" && ownsTurn();
 
   function cancelDrag(allowTap = false) {
@@ -423,7 +424,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function scheduleBot() {
-    if (external) return;
+    if (external || onlineSelected) return;
     if (mode !== "solo" || publicState.status !== "playing" || publicState.turn !== 1) return;
     botRetry.hidden = true;
     botMessage("Bot đang tính…");
@@ -432,7 +433,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // only sanitized observations/events, including faces AFTER a real reveal.
     const input = createBotInput(publicState, legalActions, publicHistory, botSeed ^ position);
     bot.request(input, token).then(result => {
-      if (external || token.session !== session || token.position !== position || mode !== "solo" || publicState.turn !== 1 || publicState.status !== "playing") return;
+      if (external || onlineSelected || token.session !== session || token.position !== position || mode !== "solo" || publicState.turn !== 1 || publicState.status !== "playing") return;
       if (result.status === "cancelled") return;
       botMessage();
       const action = result.status === "ok" ? matchLegal(result.action, legalActions) : null;
@@ -529,18 +530,37 @@ document.addEventListener("DOMContentLoaded", () => {
     scheduleBot();
   }
 
-  modeControl.addEventListener("change", () => {
-    if (external) { modeControl.value = mode; return; }
-    const next = modeControl.value;
+  function restoreLocalMode() {
+    onlineSelected = false; modeControl.value = mode; scheduleBot();
+  }
+  // The only mode-change coordinator. Programmatic labels never dispatch change.
+  async function selectMode(next) {
+    if (next === "online") {
+      onlineSelected = true; modeControl.value = "online";
+      session++; bot.cancel(); cancelDrag();
+      try {
+        onlineLoading ??= import("./online-lobby.mjs").then(m => m.mountOnlineLobby({ onClose: restoreLocalMode }));
+        onlineUI = await onlineLoading;
+        if (onlineSelected) onlineUI.open(modeControl);
+      } catch {
+        onlineLoading = null; restoreLocalMode(); say("Không mở được Online. Hãy chọn Online để thử lại.");
+      }
+      return;
+    }
+    if (!["local", "solo"].includes(next)) return;
+    if (onlineUI && !onlineUI.exit()) { modeControl.value = "online"; return; }
+    restoreLocalMode();
     if (next === mode) return;
     if (hasPlayed && publicState.status === "playing" && !window.confirm("Đổi chế độ sẽ bỏ ván đang chơi và bắt đầu ván mới?")) {
       modeControl.value = mode;
       return;
     }
     mode = next;
+    modeControl.value = mode;
     document.getElementById("help-title").textContent = mode === "solo" ? "Solo với Bot" : "Hai người cùng máy";
     newGame();
-  });
+  }
+  modeControl.addEventListener("change", () => { void selectMode(modeControl.value); });
   botRetry.addEventListener("click", scheduleBot);
 
   document.getElementById("new-game").addEventListener("click", () => {
@@ -586,7 +606,7 @@ document.addEventListener("DOMContentLoaded", () => {
       resultDialog.close(); resultShown = false; presentingResultCapture = false; lastTurn = null;
       chaseHistory.length = 0; lastChaseMessage = ""; historyCopy.textContent = ""; chasePanel.hidden = true;
       board.dataset.owner = "online";
-      const controls = [modeControl, document.getElementById("new-game"), document.getElementById("result-new-game")];
+      const controls = [document.getElementById("new-game"), document.getElementById("result-new-game")];
       controls.forEach(c => { c.disabled = true; });
       return Object.freeze({
         show(match, { interactive = false, message = "", shortStatus = "", event = null } = {}) {
@@ -635,4 +655,5 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     },
   }));
+  if (new URLSearchParams(location.search).get("onlinePreview") === "1") void selectMode("online");
 });

@@ -37,13 +37,13 @@ test('Online board lease: real DOM/input, committed effects, restore and viewpor
   });
   await click('#cell-9');await click('#cell-17');await settle();
   const offline=await e('JSON.stringify(__qaState)'),labels=await e(`JSON.stringify([...document.querySelectorAll('.cell')].map(c=>c.title))`);
-  await click('#help-panel .online-preview-open');await wait(`!document.querySelector('#online-start').disabled`);await click('#online-start');
+  await e(`document.querySelector('#game-mode').value='online';document.querySelector('#game-mode').dispatchEvent(new Event('change'))`);await wait(`!document.querySelector('#online-start').disabled`);await click('#online-start');
   await wait(`document.querySelector('#board').dataset.owner==='online'&&!document.querySelector('#online-lobby').open`);
-  await t.test('Online lease isolates local engine, locks New game/mode; hidden cell contains no identity',async()=>{
-    assert.equal(await e('JSON.stringify(__qaState)'),offline);assert.equal(await e(`document.querySelector('#new-game').disabled&&document.querySelector('#game-mode').disabled`),true);
+  await t.test('Online lease isolates local engine, locks New game and confirms mode exit; hidden cell contains no identity',async()=>{
+    assert.equal(await e('JSON.stringify(__qaState)'),offline);assert.equal(await e(`document.querySelector('#new-game').disabled&&!document.querySelector('#game-mode').disabled&&document.querySelector('#game-mode').value==='online'`),true);
     assert.equal(await e(`document.querySelector('#cell-19').title`),'Quân úp tại d3');
     assert.ok(!/red|black|pawn|cannon|horse/.test(await e(`document.querySelector('#cell-19').outerHTML`)));
-    await click('#new-game');await e(`document.querySelector('#game-mode').value='solo';document.querySelector('#game-mode').dispatchEvent(new Event('change'))`);
+    await click('#new-game');await e(`window.qaConfirm=window.confirm;window.confirm=()=>false;document.querySelector('#game-mode').value='solo';document.querySelector('#game-mode').dispatchEvent(new Event('change'));window.confirm=qaConfirm;`);assert.equal(await e(`document.querySelector('#game-mode').value`),'online');
     assert.equal(await e('JSON.stringify(__qaState)'),offline);
   });
   await t.test('Keyboard selection and ARIA use the same Online input boundary',async()=>{
@@ -85,27 +85,27 @@ test('Online board lease: real DOM/input, committed effects, restore and viewpor
     assert.equal(await e('JSON.stringify(__qaState)'),offline);
   });
   await t.test('Return Offline restores exact local game; polls stop; returning Online restores match',async()=>{
-    const opened=b.waitForEvent('Page.javascriptDialogOpening'),clicked=click('#online-return');await opened;await b.send('Page.handleJavaScriptDialog',{accept:true});await clicked;
+    const opened=b.waitForEvent('Page.javascriptDialogOpening'),clicked=e(`document.querySelector('#game-mode').value='local';document.querySelector('#game-mode').dispatchEvent(new Event('change'))`);await opened;await b.send('Page.handleJavaScriptDialog',{accept:true});await clicked;
     assert.equal(await e('JSON.stringify(__qaState)'),offline);assert.equal(await e(`JSON.stringify([...document.querySelectorAll('.cell')].map(c=>c.title))`),labels);
     assert.equal(await e(`document.querySelector('#board').dataset.owner`),undefined);const n=await e('qaCalls.length');await e('new Promise(r=>setTimeout(r,3200))');assert.equal(await e('qaCalls.length'),n);
-    await click('#help-panel .online-preview-open');await wait(`document.querySelector('#board').dataset.owner==='online'`);assert.match(await e(`document.querySelector('#cell-10').title`),/Xe Đỏ/);
+    await e(`document.querySelector('#game-mode').value='online';document.querySelector('#game-mode').dispatchEvent(new Event('change'))`);await wait(`document.querySelector('#board').dataset.owner==='online'`);assert.match(await e(`document.querySelector('#cell-10').title`),/Xe Đỏ/);
   });
   await t.test('Final capture waits for Soul Fade; reduced motion and repeated snapshot never replay',async()=>{
     // A public fixture delivered by mock transport, no production setup API.
     const finalInitial=fixture({a1:['red','pawn'],b1:['black','general']});const final=E.applyAction(finalInitial,0,{type:'move',from:'a1',to:'b1'});
-    await e(`qaMatch=${JSON.stringify(m(finalInitial,5))};document.querySelector('#help-panel .online-preview-open').click()`);await wait(`document.querySelector('#cell-0').title.includes('Tốt Đỏ')`);await settle();
+    await e(`qaMatch=${JSON.stringify(m(finalInitial,5))};document.querySelector('.online-refresh').click()`);await wait(`document.querySelector('#cell-0').title.includes('Tốt Đỏ')`);await settle();
     await e(`qaNext=${JSON.stringify(m(final.state,6,final.event))}`);await click('#cell-0');await click('#cell-1');await wait(`typeof qaAccept==='function'`);await e('qaAccept()');
     await wait(`document.querySelector('#board').dataset.animating==='capture'`);assert.equal(await e(`document.querySelector('#result-dialog').open`),false);
     await wait(`document.querySelector('#result-dialog').open`);assert.match(await e(`document.querySelector('#result-message').textContent`),/thắng/);
-    await click('#result-close');await e(`document.querySelector('#help-panel .online-preview-open').click()`);await settle();assert.equal(await e(`document.querySelector('#result-dialog').open`),false);
+    await click('#result-close');await e(`document.querySelector('.online-refresh').click()`);await settle();assert.equal(await e(`document.querySelector('#result-dialog').open`),false);
     await b.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-    await e(`qaMatch=${JSON.stringify(m(finalInitial,9))};document.querySelector('#help-panel .online-preview-open').click()`);await wait(`document.querySelector('#cell-0').title.includes('Tốt Đỏ')`);
+    await e(`qaMatch=${JSON.stringify(m(finalInitial,9))};document.querySelector('.online-refresh').click()`);await wait(`document.querySelector('#cell-0').title.includes('Tốt Đỏ')`);
     await e(`qaNext=${JSON.stringify(m(final.state,10,final.event))}`);await click('#cell-0');await click('#cell-1');await e('qaAccept()');await e('new Promise(r=>setTimeout(r,160))');assert.equal(await e(`document.querySelectorAll('.motion-soul').length`),0);
   });
   await t.test('Server chase warning stays visible and layout/theme controls submit no moves',async()=>{
     const scenarios=await require('../helpers/bot-fixtures.cjs').scenarios();
     const chase=scenarios.find(s=>s.name==='chase-26');assert.ok(chase.snapshot.chase.warnings.length);
-    await click('#result-close');await e(`qaMatch=${JSON.stringify(m(chase.state,15))};document.querySelector('#help-panel .online-preview-open').click()`);
+    await click('#result-close');await e(`qaMatch=${JSON.stringify(m(chase.state,15))};document.querySelector('.online-refresh').click()`);
     await wait(`document.querySelector('#chase-status').textContent.includes('Cảnh báo')`);
     const a=chase.snapshot.chase.warnings[0].action,at=(Number(a.from[1])-1)*8+'abcdefgh'.indexOf(a.from[0]);
     await click('#cell-'+at);assert.ok(await e(`document.querySelectorAll('.chase-marker').length>0`));

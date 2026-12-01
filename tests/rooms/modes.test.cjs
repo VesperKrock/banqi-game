@@ -1,0 +1,30 @@
+const test=require('node:test'),assert=require('node:assert/strict'),launch=require('../helpers/chrome.cjs');
+test('Real Solo still responds without any Online network',{timeout:15000},async t=>{
+ const b=await launch({suite:'r5-03a-real-solo'});t.after(()=>b.close());await b.navigate();
+ await b.evaluate(`document.querySelector('#game-mode').value='solo';document.querySelector('#game-mode').dispatchEvent(new Event('change'));`);
+ await b.evaluate('new Promise(r=>setTimeout(r,500))');
+ await b.evaluate(`document.querySelector('#cell-0').click()`);
+ await b.evaluate(`new Promise((r,j)=>{let n=0;const f=()=>[...document.querySelectorAll('#board img')].filter(p=>!p.src.endsWith('/back.svg')).length>=2?r():++n>350?j(Error('Solo response missing')):setTimeout(f,20);f();})`);
+ assert.equal(await b.evaluate(`performance.getEntriesByType('resource').some(r=>/online-|supabase|esm.sh/.test(r.name))`),false);assert.deepEqual(b.errors,[]);
+});
+test('Solo suspension and three-mode ownership preserve the local game',{timeout:30000},async t=>{
+ const b=await launch({suite:'r5-03a-solo'});t.after(()=>b.close());const e=b.evaluate;
+ const wait=c=>e(`new Promise((r,j)=>{let n=0;const f=()=>(${c})?r():++n>400?j(Error('wait')):setTimeout(f,20);f();})`);
+ const mode=v=>e(`document.querySelector('#game-mode').value='${v}';document.querySelector('#game-mode').dispatchEvent(new Event('change'))`);
+ await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`window.qaWorkers=0;window.qaCancelled=0;window.Worker=class{constructor(){qaWorkers++;}postMessage(){}terminate(){qaCancelled++;}};`});
+ await b.navigate();await wait(`document.querySelector('#cell-0').title`);
+ await mode('solo');await e(`document.querySelector('#cell-0').click()`);await wait('qaWorkers===1');
+ const before=await e(`JSON.stringify([...document.querySelectorAll('.cell')].map(c=>c.title))`);
+ assert.equal(await e(`performance.getEntriesByType('resource').some(r=>/online-|supabase|esm.sh/.test(r.name))`),false);
+ await b.send('Fetch.enable',{patterns:[{urlPattern:'*js/online-auth.mjs',requestStage:'Request'}]});const paused=b.waitForEvent('Fetch.requestPaused');await mode('online');const p=await paused;
+ const mock=`export const onlineAuth={ensureIdentity:async()=>({id:'11111111-1111-4111-8111-111111111111'}),roomAction:async()=>({ok:true,room:null}),matchAction:async()=>({ok:true,match:null})};`;
+ await b.send('Fetch.fulfillRequest',{requestId:p.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/javascript'}],body:Buffer.from(mock).toString('base64')});await b.send('Fetch.disable');
+ await wait(`document.querySelector('#online-lobby')?.open&&!document.querySelector('#online-create').disabled`);
+ assert.equal(await e('qaCancelled'),1);await e('new Promise(r=>setTimeout(r,3000))');assert.equal(await e('qaWorkers'),1);
+ assert.equal(await e(`JSON.stringify([...document.querySelectorAll('.cell')].map(c=>c.title))`),before);
+ await e(`document.querySelector('#online-close').click()`);await wait(`document.querySelector('#game-mode').value==='solo'`);assert.equal(await e('qaWorkers'),2);
+ assert.equal(await e(`JSON.stringify([...document.querySelectorAll('.cell')].map(c=>c.title))`),before);
+ await e(`window.confirm=()=>false`);await mode('local');assert.equal(await e(`document.querySelector('#game-mode').value`),'solo');
+ await mode('online');await wait(`document.querySelector('#online-lobby').open`);await e(`document.querySelector('#online-close').click()`);await wait(`document.querySelector('#game-mode').value==='solo'`);
+ assert.deepEqual(b.errors,[]);
+});
