@@ -15,6 +15,9 @@ export function parseCommand(body) {
   if (body.op === 'start' && exact(body, ['op', 'roomId', 'requestId']) && uuid(body.roomId) && uuid(body.requestId)) {
     return { op: 'start', roomId: body.roomId, requestId: body.requestId };
   }
+  if (['resign','dismiss'].includes(body.op) && exact(body,['op','roomId','requestId','baseVersion']) &&
+    uuid(body.roomId) && uuid(body.requestId) && Number.isSafeInteger(body.baseVersion) && body.baseVersion>=0)
+    return {op:body.op,roomId:body.roomId,requestId:body.requestId,baseVersion:body.baseVersion};
   if (body.op !== 'act' || !exact(body, ['op', 'roomId', 'requestId', 'baseVersion', 'action']) ||
     !uuid(body.roomId) || !uuid(body.requestId) || !Number.isSafeInteger(body.baseVersion) || body.baseVersion < 0) return null;
   const a = body.action;

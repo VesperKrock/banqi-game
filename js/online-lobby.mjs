@@ -38,16 +38,21 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
     <p id="online-match-status" role="status" aria-live="polite"></p>
     <small>Phòng có hiệu lực 20 phút. Tải lại cùng trình duyệt sẽ tìm lại chỗ của bạn. Xóa dữ liệu trình duyệt hoặc đổi máy có thể mất danh tính khách.</small>`;
   document.body.append(dialog);
+  const resignButton = document.createElement('button'); resignButton.id='online-resign'; resignButton.type='button'; resignButton.hidden=true; resignButton.textContent='Chịu thua';
+  document.getElementById('settings-panel').append(resignButton);
+  const nextRoom = document.createElement('button'); nextRoom.id='online-next-room'; nextRoom.type='button'; nextRoom.hidden=true; nextRoom.textContent='Về phòng chờ Online';
+  const lifecycleStatus = document.createElement('p'); lifecycleStatus.setAttribute('role','status'); lifecycleStatus.hidden=true;
+  document.getElementById('result-dialog').append(nextRoom,lifecycleStatus);
   const el = id => dialog.querySelector('#online-' + id);
   let storage; try { storage = localStorage; } catch { /* Memory-only session remains usable. */ }
-  let lease, previousMatch, matchState, entering = false;
+  let lease, previousMatch, matchState, entering = false, resuming = false;
   const refreshButtons = [];
   const matchController = createMatchController({ storage, onChange: renderMatch });
-  const controller = createLobbyController({ storage, onChange: render, quiet: true });
+  let controller = createLobbyController({ storage, onChange: render, quiet: true });
   const sync = createQuietSync({
     onSignal: hint => hint.kind === 'match_changed' ? matchController.invalidate(hint.version) : controller.invalidate(),
     onReconcile: reconcile,
-    onConnection: connected => { if (!connected) { if (lease) matchController.connectionLost(); else controller.connectionLost(); } startButton(); },
+    onConnection: connected => { if (!connected) { if (lease) matchController.connectionLost(resuming); else controller.connectionLost(); } startButton(); },
   });
   function reconcile() {
     if (lease) matchController.invalidate();
@@ -59,7 +64,7 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
     else reconcile();
   }
   const matchMessage = state => state.error === 'RATE_LIMIT' ? `Thao tác nhanh. Chờ ${state.retryAfter} giây.` : state.error ? (messages[state.error] ?? messages.UNAVAILABLE) :
-    state.pending ? 'Đang xác nhận nước…' : !state.ready ? 'Đang đồng bộ…' : 'Online preview · Trở về Offline trong Cài đặt.';
+    state.pending ? 'Đang xác nhận yêu cầu…' : !state.match && !state.ready ? 'Đang đồng bộ…' : 'Online · Đổi chế độ trong Cài đặt để trở về Offline.';
   function startButton() {
     const state = controller.snapshot(), room = state.room;
     el('start').hidden = room?.role !== 'host' || room?.lobbyStatus !== 'full';
@@ -67,6 +72,18 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
   }
   function renderMatch(state) {
     matchState = state;
+    if(state.ready)resuming=false;
+    resignButton.hidden=!lease||state.match?.snapshot.status!=='playing';
+    resignButton.disabled=!state.ready||state.pending||!sync.connected;
+    nextRoom.hidden=!lease||state.match?.snapshot.status!=='finished';
+    nextRoom.disabled=!state.ready||state.pending;
+    lifecycleStatus.hidden=!lease||(!state.pending&&!state.error); lifecycleStatus.textContent=lifecycleStatus.hidden?'':matchMessage(state);
+    if(state.dismissed&&state.ready&&!state.pending&&lease){
+      sync.stop();controller.stop();lease.release();lease=null;previousMatch=null;
+      matchController.stop();sync.update(null);
+      controller=createLobbyController({storage,onChange:render,quiet:true});
+      refreshButtons.forEach(button=>{button.hidden=true;});open(document.getElementById('game-mode'));return;
+    }
     el('match-status').textContent = state.error || state.pending ? matchMessage(state) : '';
     startButton();
     if (!state.match || state.phase === 'closed') return;
@@ -123,6 +140,7 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
     if (lease && matchState?.match?.snapshot.status === 'playing' && !confirm('Rời giao diện Online và trở về ván Offline đang giữ? Ván Online vẫn tồn tại trên server; đây không phải chịu thua.')) return false;
     sync.stop(); controller.stop(); matchController.stop();
     lease?.release(); lease = null; previousMatch = null;
+    resignButton.hidden=true;nextRoom.hidden=true;lifecycleStatus.hidden=true;
     refreshButtons.forEach(b => { b.hidden = true; });
     if (dialog.open) dialog.close();
     return true;
@@ -130,6 +148,13 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
   const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'online-refresh'; refresh.textContent = 'Làm mới Online'; refresh.hidden = true;
   refresh.addEventListener('click', () => { if (sync.connected) reconcile(); else retry(); });
   document.getElementById('settings-panel').append(refresh); refreshButtons.push(refresh);
+  resignButton.addEventListener('click',()=>{
+    if(!lease||!matchState?.ready||matchState.pending||matchState.match?.snapshot.status!=='playing')return;
+    if(confirm('Chịu thua ván Online này? Đối phương sẽ thắng; thao tác này không thể hoàn tác.')){
+      matchController.resign();for(const panel of document.querySelectorAll(':popover-open'))panel.hidePopover();
+    }
+  });
+  nextRoom.addEventListener('click',()=>matchController.dismiss());
   el('close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
     if (dialog.open) return; // Ignore a queued close from a rapid close/reopen.
@@ -152,6 +177,7 @@ export async function mountOnlineLobby({ onClose = () => {} } = {}) {
   });
   el('retry').addEventListener('click', retry);
   document.addEventListener('visibilitychange', () => {
+    resuming=true;
     const visible = document.visibilityState === 'visible'; controller.setVisible(visible,false); matchController.setVisible(visible,false); sync.setVisible(visible);
     if (visible && navigator.onLine && dialog.open && !controller.snapshot().room && !lease) reconcile();
   });

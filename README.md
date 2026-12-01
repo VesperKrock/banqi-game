@@ -2,7 +2,13 @@
 
 Web cờ tướng lật (Banqi / Chinese Dark Chess), ưu tiên đơn giản, hiệu quả và công bằng.
 
-**R4: Offline · Hai người cùng máy hoặc Solo với một Bot.** Giữ nguyên engine R2-03C, luật, SVG/fallback, SFX và giao diện tự xoay R3. Chưa có Online, tài khoản hoặc backend.
+**Ba chế độ: Hai người cùng máy, Solo với Bot và Online (thử nghiệm).** Giữ nguyên engine, luật, SVG/fallback, SFX và giao diện tự xoay. Online dùng phiên ẩn danh và backend Supabase xác thực nước đi.
+
+## Online (thử nghiệm)
+
+Chọn **Online** trong chế độ chơi, tạo phòng rồi gửi mã 6 số cho người thứ hai. Chủ phòng bắt đầu khi đủ hai ghế. Tải lại bằng cùng trình duyệt giữ phiên và khôi phục ván; xóa dữ liệu trình duyệt có thể làm mất quyền truy cập ghế.
+
+Trong Cài đặt, **Chịu thua** yêu cầu xác nhận rồi xử thắng cho đối thủ. Đóng tab, mất mạng hoặc chuyển chế độ không tự xử thua. Khi ván kết thúc, chọn **Về phòng chờ Online** để giải phóng giao diện kết quả và tạo hoặc vào phòng khác; không tự tạo ván mới. Khi quay lại tab, bàn vẫn hiển thị nhưng khóa nước đi tới khi xác minh trạng thái. Không polling HTTP định kỳ, chưa có đồng hồ hay tự xử ván bị bỏ dở. Xem [ghi chú lifecycle và QA](docs/R5-03B-ONLINE-LIFECYCLE.md).
 
 ## Solo với Bot
 
@@ -18,7 +24,7 @@ Test Bot: `node --test tests/bot.test.cjs tests/bot-worker.test.cjs tests/bot-ga
 
 Địa chỉ Offline Beta trên [GitHub Pages](https://vesperkrock.github.io/banqi-game/). Bản cập nhật chỉ được phát hành sau khi cổng QA đạt; deployment có thể cần vài phút để cập nhật cache.
 
-Trong VS Code, dùng **Open with Live Server** trên `index.html`, rồi mở địa chỉ được cung cấp, thường là `http://127.0.0.1:5500/index.html`. Bật JavaScript. Có thể dùng local HTTP server tĩnh tương đương; không cần backend/API, framework, npm dependency hoặc build.
+Trong VS Code, dùng **Open with Live Server** trên `index.html`, rồi mở địa chỉ được cung cấp, thường là `http://127.0.0.1:5500/index.html`. Bật JavaScript. Có thể dùng local HTTP server tĩnh tương đương; Offline không cần backend/API, framework, npm dependency hoặc build. Online cần kết nối Supabase đã cấu hình.
 
 Trang import `js/engine.mjs` và Worker qua ES module. **Không mở bằng cách double-click `file://`** vì trình duyệt thường chặn module import qua CORS. Các đường dẫn tài nguyên đều tương đối, phù hợp hosting dưới thư mục như GitHub Pages.
 
@@ -31,7 +37,7 @@ Trang import `js/engine.mjs` và Worker qua ES module. **Không mở bằng các
 - Engine xét hết quân/hết hành động, lặp ba lần, 60 nửa-lượt không lật/ăn và lỗi trường tróc. Khi hòa bị hoãn do truy đuổi, UI nói rõ “Chưa hòa”; khi kết thúc, hiện thắng/hòa cùng lý do và khóa bàn.
 - **Ván mới** hỏi xác nhận khi bỏ ván đang chơi đã có nước. Hủy giữ ván; đồng ý xáo lại, bỏ phân màu/lựa chọn. Ván đã kết thúc có thể bắt đầu lại ngay. Hướng và theme vẫn giữ.
 - Dùng Tab tới ô, Enter hoặc Space để lật/chọn/đi/ăn. Quân úp có nhãn `Quân úp tại a1`, không đọc danh tính thật.
-- Ván chỉ nằm trong bộ nhớ của trang; tải lại/đóng trang sẽ mất ván. Chưa có lưu ván, undo, replay, đồng hồ hoặc chịu thua/xin hòa.
+- Ván Offline/Solo chỉ nằm trong bộ nhớ của trang; tải lại/đóng trang sẽ mất ván. Online khôi phục từ server và hỗ trợ chịu thua. Chưa có undo, replay, đồng hồ hoặc xin hòa.
 
 ## Cảnh báo trường tróc
 

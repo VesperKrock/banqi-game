@@ -15,7 +15,7 @@ const pair = v => v && visibleId(v.attackerId) && visibleId(v.targetId) && coord
 const pairKeys = ['attackerId','targetId','attackerAt','targetAt'];
 export const readAction = a => exact(a,['type','at']) && a.type==='flip' && coord(a.at) ? {type:'flip',at:a.at} :
   exact(a,['type','from','to']) && a.type==='move' && coord(a.from) && coord(a.to) ? {type:'move',from:a.from,to:a.to} : null;
-const winReasons = ['all_pieces_captured','no_legal_actions','chase_technical_fouls'];
+const winReasons = ['all_pieces_captured','no_legal_actions','chase_technical_fouls','resignation'];
 const drawReasons = ['threefold_repetition','no_progress_60'];
 const result = v => v===null || exact(v,['outcome','winner','reason']) &&
   (v.outcome==='win' && player(v.winner) && winReasons.includes(v.reason) || v.outcome==='draw' && v.winner===null && drawReasons.includes(v.reason));
@@ -66,7 +66,8 @@ const KEY='banqi-match-pending-v1';
 const definitive=new Set(['INVALID_INPUT','NOT_FOUND','NOT_READY','REQUEST_CONFLICT','STALE_VERSION','NOT_YOUR_TURN','GAME_OVER','ILLEGAL_ACTION','ACTIVE_MATCH_EXISTS','RECEIPT_LIMIT']);
 function pendingOK(b) {
   return uuid(b?.roomId)&&uuid(b.requestId)&&(b.op==='start'&&exact(b,['op','roomId','requestId']) ||
-    b.op==='act'&&exact(b,['op','roomId','requestId','baseVersion','action'])&&count(b.baseVersion)&&!!readAction(b.action));
+    b.op==='act'&&exact(b,['op','roomId','requestId','baseVersion','action'])&&count(b.baseVersion)&&!!readAction(b.action) ||
+    ['resign','dismiss'].includes(b.op)&&exact(b,['op','roomId','requestId','baseVersion'])&&count(b.baseVersion));
 }
 export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},schedule=setTimeout,cancel=clearTimeout,now=Date.now,timeoutMs=8000}={}) {
   let active=false,visible=true,online=true,generation=0,timer,aborter,identity,pending=null,failures=0,cooldown=0;
@@ -102,7 +103,11 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
         if(pending){
           const command=structuredClone(pending),reply=await auth.matchAction(command,{signal});current();
           if(reply?.ok!==true)throw Error('INVALID_RESPONSE');const match=readMatch(reply.match);
-          if(!match||match.roomId!==command.roomId||command.op==='act'&&match.version!==command.baseVersion+1)throw Error('INVALID_RESPONSE');
+          if(command.op==='dismiss'){
+            if(match!==null)throw Error('INVALID_RESPONSE');pending=null;save();requested=-1;forceRefresh=false;
+            emit({match:null,dismissed:true});return;
+          }
+          if(!match||match.roomId!==command.roomId||['act','resign'].includes(command.op)&&match.version!==command.baseVersion+1)throw Error('INVALID_RESPONSE');
           accept(match);pending=null;save();
           if(!recovering)return;
           recovering=false;
@@ -127,12 +132,14 @@ export function createMatchController({auth=onlineAuth,storage,onChange=()=>{},s
     halt();recovering=false;pending={...command,requestId:crypto.randomUUID()};save();emit({ready:false,busy:false});run();return true;
   }
   return {
-    start(){if(active)return;active=true;identity=null;emit({ready:false,busy:false});return run();},
+    start(){if(active)return;active=true;identity=null;emit({ready:false,busy:false,dismissed:false});return run();},
     stop(){active=false;halt();forceRefresh=false;requested=-1;emit({phase:'closed',ready:false,busy:false});},
-    setVisible(value,refresh=true){visible=value;recovering=!!pending;halt();emit({phase:'paused',ready:false,busy:false});if(value&&refresh)return run();},
-    setOnline(value,refresh=true){online=value;recovering=!!pending;halt();emit({phase:value?'syncing':'offline',ready:false,busy:false,error:value?null:'OFFLINE'});if(value&&refresh)return run();},
-    connectionLost(){emit({ready:false,error:'SYNC_RECONNECT'});},
-    invalidate(version){if(version===undefined)forceRefresh=true;else requested=Math.max(requested,version);emit({ready:false});if(!state.busy)return run();},
+    setVisible(value,refresh=true){if(visible===value)return;visible=value;recovering=!!pending;halt();emit({phase:'paused',ready:false,busy:false});if(value&&refresh)return run();},
+    setOnline(value,refresh=true){if(online===value)return;online=value;recovering=!!pending;halt();emit({phase:value?'syncing':'offline',ready:false,busy:false,error:value?null:'OFFLINE'});if(value&&refresh)return run();},
+    connectionLost(quiet=false){emit({ready:false,error:quiet?null:'SYNC_RECONNECT'});},
+    invalidate(version){if(version===undefined){if(state.busy&&!pending)return;forceRefresh=true;}else requested=Math.max(requested,version);emit({ready:false});if(!state.busy)return run();},
+    resign(){const m=state.match;return m?.snapshot.status==='playing'?begin({op:'resign',roomId:m.roomId,baseVersion:m.version}):false;},
+    dismiss(){const m=state.match;return m?.snapshot.status==='finished'?begin({op:'dismiss',roomId:m.roomId,baseVersion:m.version}):false;},
     startGame(room){return room?.role==='host'&&room.lobbyStatus==='full'&&room.seats?.every(Boolean)&&uuid(room.roomId)&&!state.match ? begin({op:'start',roomId:room.roomId}) : false;},
     act(input){const m=state.match,a=readAction(input);if(!m||!a||m.snapshot.status!=='playing'||m.snapshot.turn!==m.player||!getLegalActions(m.snapshot,m.player).some(x=>JSON.stringify(x)===JSON.stringify(a)))return false;
       return begin({op:'act',roomId:m.roomId,baseVersion:m.version,action:a});},

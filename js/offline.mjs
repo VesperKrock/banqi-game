@@ -44,6 +44,7 @@ const preparedImages = new Map([BACK_IMAGE, ...Object.values(PIECE_IMAGES).flatM
   return [source, { image, ready: decodedWithin(image.decode()) }];
 }));
 const REASONS = {
+  resignation: "đối phương chịu thua",
   all_pieces_captured: "đối phương hết quân",
   no_legal_actions: "đối phương hết nước hợp lệ",
   threefold_repetition: "lặp thế cờ 3 lần",
@@ -621,6 +622,17 @@ document.addEventListener("DOMContentLoaded", () => {
           if (changed) { selected = null; position++; }
           if (changed) publicState = match.snapshot;
           legalActions = getLegalActions(publicState, lease.player);
+          // A lifecycle refresh at the same version changes input authority only.
+          // Preserve face nodes, selection and turn text while verification runs.
+          if (!changed && !event) {
+            cells.forEach((cell,index) => {
+              cell.setAttribute("aria-disabled", String(publicState.status === "finished" || !ownsTurn()));
+              const piece = publicState.board[index];
+              cell.classList.toggle("drag-ready", publicState.status === "playing" && ownsTurn()
+                && !!piece && !piece.faceDown && piece.color === publicState.playerColors[publicState.turn]);
+            });
+            botMessage(message); return;
+          }
           if (changed) presentingResultCapture = !!(event?.captured && publicState.result);
           render(publicState, legalActions); botMessage(message);
           if (event) {

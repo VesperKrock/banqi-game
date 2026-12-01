@@ -6,7 +6,7 @@ test('Match HTTP uses actual JWT verification, strict inputs and redacted failur
   const {publicKey,privateKey}=await generateKeyPair('ES256'),uid=randomUUID(),url='https://unit.supabase.co';let calls=0;
   let result={data:{ok:true,match:null}};
   const wrapper=(config,handler)=>withSupabase(config,(request,ctx)=>handler(request,{authMode:ctx.authMode,userClaims:ctx.userClaims,
-    supabaseAdmin:{rpc:async(name,args)=>{calls++;assert.equal(args.p_uid,uid);assert.equal(name,'banqi_match_read');return result;}}}));
+    supabaseAdmin:{rpc:async(name,args)=>{calls++;assert.equal(args.p_uid,uid);assert.equal(name,'banqi_match_find');return result;}}}));
   const handler=createMatchHandler(wrapper,{url,env:{url,publishableKeys:{default:'sb_publishable_test'},secretKeys:{},jwks:{keys:[{...await exportJWK(publicKey),kid:'test'}]}}});
   const token=async(role='authenticated',expiry='2m')=>new SignJWT({role}).setSubject(uid).setIssuer(url+'/auth/v1').setAudience('authenticated')
     .setExpirationTime(expiry).setProtectedHeader({alg:'ES256',kid:'test'}).sign(privateKey);

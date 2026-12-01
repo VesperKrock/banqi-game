@@ -7,7 +7,12 @@ const fail = error => ({ ok: false, error });
 export async function executeMatch(admin, uid, input) {
   const command = parseCommand(input);
   if (!command) return fail('INVALID_INPUT');
-  const read = await admin.rpc('banqi_match_read', { p_uid: uid, p_command: command });
+  if (command.op === 'resign' || command.op === 'dismiss') {
+    const result = await admin.rpc('banqi_match_lifecycle', {p_uid:uid,p_command:command});
+    return result.error ? fail('UNAVAILABLE') : result.data;
+  }
+  const read = command.op === 'getMine' ? await admin.rpc('banqi_match_find', {p_uid:uid}) :
+    await admin.rpc('banqi_match_read', { p_uid: uid, p_command: command });
   if (read.error) return fail('UNAVAILABLE');
   const context = read.data;
   if (context?.ok !== true) return context?.error ? { ok: false, error: context.error,
